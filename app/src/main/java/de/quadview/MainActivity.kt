@@ -457,7 +457,7 @@ class MainActivity : Activity() {
         fun header(t: String) = TextView(this).apply {
             text = t
             textSize = 15f
-            isFakeBoldText = true
+            paint.isFakeBoldText = true
             setPadding(0, dp(14), 0, dp(4))
         }
 
