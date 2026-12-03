@@ -364,7 +364,7 @@ class MainActivity : Activity() {
             edit.apply()
             dialog.dismiss()
             refreshTiles()
-            openSlot(index)
+            startInBackground(index)
         }
         dialog.show()
     }
@@ -436,6 +436,46 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             Toast.makeText(this, "${app.label} konnte nicht gestartet werden", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /**
+     * Startet die gewählte App, holt Quadview aber gleich wieder nach vorne.
+     * Die App läuft dann im Hintergrund, die Auswahlfenster bleiben sichtbar.
+     */
+    private fun startInBackground(index: Int) {
+        val app = loadSlot(index) ?: return
+        val wm = applicationContext.getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+        // Unsichtbarer 1-Pixel-Anker: erlaubt Quadview, sich aus dem Hintergrund zurückzuholen
+        var anchor: View? = null
+        if (Settings.canDrawOverlays(this)) {
+            try {
+                val v = View(applicationContext)
+                wm.addView(v, android.view.WindowManager.LayoutParams(
+                    1, 1, android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    android.graphics.PixelFormat.TRANSLUCENT))
+                anchor = v
+            } catch (_: Exception) {}
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                component = app.component
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (e: Exception) {
+            Toast.makeText(this, "${app.label} konnte nicht gestartet werden", Toast.LENGTH_SHORT).show()
+            anchor?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+            return
+        }
+        val ctx = applicationContext
+        window.decorView.postDelayed({
+            ctx.startActivity(Intent(ctx, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            anchor?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+            Toast.makeText(ctx, "${app.label} läuft im Hintergrund", Toast.LENGTH_SHORT).show()
+        }, 1200)
     }
 
     /** Öffnet eine App passend zum Modus: Vollbild (Rotation) oder in ihrem Fensterbereich */
