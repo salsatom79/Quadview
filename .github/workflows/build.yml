@@ -1,5 +1,7 @@
 name: APK bauen
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,3 +16,11 @@ jobs:
         with:
           name: Quadview-apk
           path: app/build/outputs/apk/release/*.apk
+      # Neueste APK als direkten Download unter "Releases" bereitstellen
+      - name: APK veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/*.apk Quadview.apk
+          gh release view apk >/dev/null 2>&1 || gh release create apk --title "Quadview (neueste Version)" --notes "Quadview.apk antippen, herunterladen und installieren."
+          gh release upload apk Quadview.apk --clobber
