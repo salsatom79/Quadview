@@ -11,7 +11,7 @@
 - **Alle 4 starten** → alle gewählten Apps nacheinander öffnen
 
 ## Vollbild-Rotation (Standard)
-- **Seitenleiste links:** ▶ oben = starten, ⚙ unten = Einstellungen (Modus, welche Apps rotieren, Wechsel alle X Sekunden/Minuten)
+- **Seitenleiste links:** ▶ oben = starten, ⚙ in der Mitte = Einstellungen (Modus: Rotation oder feste Aufteilung mit 2 oder 4 Apps, welche Apps rotieren, Wechsel alle X Sekunden/Minuten)
 - **▶** → die Apps wechseln im Vollbild automatisch durch
 - Bildschirm berühren → automatischer Wechsel stoppt; dann auf der Leiste unten nach links/rechts wischen
 - Leiste antippen → Auto wieder an · Leiste lange drücken → beenden (oder über die Benachrichtigung)

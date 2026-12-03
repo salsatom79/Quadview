@@ -63,12 +63,15 @@ class MainActivity : Activity() {
 
     // Einstellungen
     private val isRotateMode get() = prefs.getString("mode", "rotate") == "rotate"
+    /** Feste Aufteilung: 2 oder 4 Apps */
+    private val windowCount get() = if (prefs.getString("mode", "rotate") == "windows2") 2 else 4
+    private val presetKey get() = if (windowCount == 2) "preset2" else "preset"
     /** Welche Fenster (0–3) mitrotieren; Standard: alle */
     private val rotateSlots: Set<Int> get() = RotationService.rotateSlots(prefs)
     private val intervalSec get() = prefs.getInt("interval_sec", 30)
 
     /** Ein Layout = 4 Rechtecke als Anteile des Bildschirms (links, oben, rechts, unten von 0 bis 1). */
-    private class Preset(val name: String, val rects: List<RectF>, val custom: Boolean = false)
+    private class Preset(val name: String, val rects: List<RectF>, val custom: Boolean = false, val customIndex: Int = -1)
 
     private val builtInPresets = listOf(
         Preset("Raster 2 × 2", listOf(
@@ -92,14 +95,22 @@ class MainActivity : Activity() {
         Preset("2 groß oben, 2 klein unten", listOf(
             RectF(0f, 0f, .5f, .65f), RectF(.5f, 0f, 1f, .65f),
             RectF(0f, .65f, .5f, 1f), RectF(.5f, .65f, 1f, 1f))),
+        // ---- Varianten mit 2 Apps ----
+        Preset("2 Apps übereinander", listOf(
+            RectF(0f, 0f, 1f, .5f), RectF(0f, .5f, 1f, 1f))),
+        Preset("2 Apps nebeneinander (quer)", listOf(
+            RectF(0f, 0f, .5f, 1f), RectF(.5f, 0f, 1f, 1f))),
+        Preset("1 groß oben, 1 klein unten", listOf(
+            RectF(0f, 0f, 1f, .65f), RectF(0f, .65f, 1f, 1f))),
     )
 
     /** Eingebaute Layouts + eigene, gespeicherte Layouts */
-    private val presets: List<Preset> get() = builtInPresets + loadCustomPresets()
+    private val presets: List<Preset> get() =
+        (builtInPresets + loadCustomPresets()).filter { it.rects.size == windowCount }
 
     private val currentPreset: Preset get() {
         val all = presets
-        return all[prefs.getInt("preset", 0).coerceIn(0, all.size - 1)]
+        return all[prefs.getInt(presetKey, 0).coerceIn(0, all.size - 1)]
     }
 
     private fun loadCustomPresets(): List<Preset> {
@@ -107,10 +118,10 @@ class MainActivity : Activity() {
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             val r = o.getJSONArray("rects")
-            Preset(o.getString("name"), (0 until 4).map { k ->
+            Preset(o.getString("name"), (0 until r.length()).map { k ->
                 val a = r.getJSONArray(k)
                 RectF(a.getDouble(0).toFloat(), a.getDouble(1).toFloat(), a.getDouble(2).toFloat(), a.getDouble(3).toFloat())
-            }, custom = true)
+            }, custom = true, customIndex = i)
         }
     }
 
@@ -126,7 +137,7 @@ class MainActivity : Activity() {
 
     private fun applyPreset(index: Int) {
         val p = presets[index]
-        prefs.edit().putInt("preset", index).apply()
+        prefs.edit().putInt(presetKey, index).apply()
         if (!isRotateMode) tileArea.rects = p.rects
         layoutButton.text = "Layout: ${p.name}"
     }
@@ -147,12 +158,13 @@ class MainActivity : Activity() {
         val rotate = isRotateMode
         tileArea.rects = if (rotate) builtInPresets[0].rects else currentPreset.rects
         layoutButton.visibility = if (rotate) View.GONE else View.VISIBLE
+        layoutButton.text = "Layout: ${currentPreset.name}"
         freeformHint.visibility = if (!rotate && !isFreeformEnabled()) View.VISIBLE else View.GONE
         val active = rotateSlots.count { loadSlot(it) != null }
         statusText.text = when {
             rotate && RotationService.running -> "Rotation läuft · $active Apps · alle ${formatInterval(intervalSec)}"
             rotate -> "Vollbild-Rotation · $active Apps · alle ${formatInterval(intervalSec)}  –  ▶ links zum Starten"
-            else -> "Fenster-Modus  –  ▶ links öffnet alle Apps"
+            else -> "Feste Aufteilung · $windowCount Apps  –  ▶ links öffnet alle"
         }
         refreshTiles()
     }
@@ -187,8 +199,11 @@ class MainActivity : Activity() {
         }
         mainButton = sideButton("▶", "Starten") { if (isRotateMode) startRotation() else launchAll() }
         side.addView(mainButton, LinearLayout.LayoutParams(dp(48), dp(48)))
-        side.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f)) // Abstand
+        // ⚙ in der Mitte des Bildschirms – gut mit dem Daumen erreichbar
+        side.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
         side.addView(sideButton("⚙", "Einstellungen") { showSettings() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        side.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        side.addView(View(this), LinearLayout.LayoutParams(dp(48), dp(48))) // Gegengewicht zu ▶, damit ⚙ genau mittig sitzt
         outer.addView(side, LinearLayout.LayoutParams(-2, -1))
 
         // ---- Inhalt ----
@@ -499,9 +514,14 @@ class MainActivity : Activity() {
         box.addView(header("Modus"))
         val modeGroup = RadioGroup(this)
         val rbRotate = RadioButton(this).apply { text = "Vollbild – Apps wechseln durch"; id = View.generateViewId() }
-        val rbWindows = RadioButton(this).apply { text = "Fenster – alle gleichzeitig (Layout)"; id = View.generateViewId() }
-        modeGroup.addView(rbRotate); modeGroup.addView(rbWindows)
-        modeGroup.check(if (isRotateMode) rbRotate.id else rbWindows.id)
+        val rbWindows2 = RadioButton(this).apply { text = "Feste Aufteilung – 2 Apps"; id = View.generateViewId() }
+        val rbWindows = RadioButton(this).apply { text = "Feste Aufteilung – 4 Apps"; id = View.generateViewId() }
+        modeGroup.addView(rbRotate); modeGroup.addView(rbWindows2); modeGroup.addView(rbWindows)
+        modeGroup.check(when {
+            isRotateMode -> rbRotate.id
+            windowCount == 2 -> rbWindows2.id
+            else -> rbWindows.id
+        })
         box.addView(modeGroup)
 
         // Welche Apps rotieren
@@ -548,7 +568,11 @@ class MainActivity : Activity() {
                 val value = input.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: 30
                 val seconds = (if (unitGroup.checkedRadioButtonId == rbMin.id) value * 60 else value).coerceAtLeast(3)
                 prefs.edit()
-                    .putString("mode", if (modeGroup.checkedRadioButtonId == rbRotate.id) "rotate" else "windows")
+                    .putString("mode", when (modeGroup.checkedRadioButtonId) {
+                        rbRotate.id -> "rotate"
+                        rbWindows2.id -> "windows2"
+                        else -> "windows"
+                    })
                     .putString("rotate_slots", checks.indices.filter { checks[it].isChecked }.joinToString(","))
                     .putInt("interval_sec", seconds)
                     .apply()
@@ -561,7 +585,7 @@ class MainActivity : Activity() {
     }
 
     private fun launchAll() {
-        val filled = (0..3).filter { loadSlot(it) != null }
+        val filled = (0 until windowCount).filter { loadSlot(it) != null }
         if (filled.isEmpty()) {
             Toast.makeText(this, "Tippe zuerst auf ein + und wähle eine App", Toast.LENGTH_SHORT).show()
             return
@@ -576,7 +600,7 @@ class MainActivity : Activity() {
 
     private fun pickLayout() {
         val all = presets
-        val selected = prefs.getInt("preset", 0)
+        val selected = prefs.getInt(presetKey, 0)
         val list = ListView(this)
         // Position 0 = "Eigenes Layout erstellen", danach alle Layouts
         list.adapter = object : BaseAdapter() {
@@ -611,7 +635,7 @@ class MainActivity : Activity() {
             }
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Layout wählen")
+            .setTitle("Layout wählen ($windowCount Apps)")
             .setView(list)
             .setNegativeButton("Abbrechen", null)
             .create()
@@ -625,7 +649,7 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this)
                 .setTitle("„${target.name}“ löschen?")
                 .setPositiveButton("Löschen") { _, _ ->
-                    saveCustomPresets(loadCustomPresets().filterIndexed { i, _ -> i != pos - 1 - builtInPresets.size })
+                    saveCustomPresets(loadCustomPresets().filter { it.customIndex != target.customIndex })
                     if (selected >= pos - 1) applyPreset(if (selected == pos - 1) 0 else selected - 1)
                     dialog.dismiss()
                 }
@@ -654,9 +678,9 @@ class MainActivity : Activity() {
             setPadding(dp(4), 0, 0, dp(8))
         })
 
-        // Auswahl Fenster 1–4
+        // Auswahl der Fenster
         val selector = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val selButtons = (0..3).map { i ->
+        val selButtons = (0 until editor.count).map { i ->
             TextView(this).apply {
                 text = "${i + 1}"
                 textSize = 18f
@@ -699,7 +723,7 @@ class MainActivity : Activity() {
                         val name = input.text.toString().trim().ifEmpty { "Mein Layout" }
                         val customs = loadCustomPresets() + Preset(name, editor.fractions(), custom = true)
                         saveCustomPresets(customs)
-                        applyPreset(builtInPresets.size + customs.size - 1)
+                        applyPreset(presets.size - 1)
                         dialog.dismiss()
                     }
                     .setNegativeButton("Abbrechen", null)
@@ -724,6 +748,7 @@ class MainActivity : Activity() {
                 Math.round(f.bottom * rows).coerceAtLeast(Math.round(f.top * rows) + 1)
             )
         }.toMutableList()
+        val count get() = cells.size
         var selected = 0
             set(v) { field = v; onSelectionChanged?.invoke(); invalidate() }
         var onSelectionChanged: (() -> Unit)? = null
@@ -753,7 +778,7 @@ class MainActivity : Activity() {
                 MotionEvent.ACTION_MOVE -> update(e)
                 MotionEvent.ACTION_UP -> {
                     update(e)
-                    selected = (selected + 1) % 4 // automatisch zum nächsten Fenster
+                    selected = (selected + 1) % count // automatisch zum nächsten Fenster
                 }
             }
             return true
@@ -775,7 +800,7 @@ class MainActivity : Activity() {
             for (i in 0..cols) canvas.drawLine(i * cw, 0f, i * cw, height.toFloat(), paint)
             for (j in 0..rows) canvas.drawLine(0f, j * ch, width.toFloat(), j * ch, paint)
             // Fenster (das gewählte zuletzt, damit es oben liegt)
-            val order = (0..3).filter { it != selected } + selected
+            val order = (0 until count).filter { it != selected } + selected
             val g = dp(3).toFloat()
             for (i in order) {
                 val c = cells[i]
@@ -798,14 +823,19 @@ class MainActivity : Activity() {
 
     /** Ordnet die 4 Kacheln nach den Anteilen des Layouts an. */
     private inner class QuadLayout(ctx: Context) : ViewGroup(ctx) {
-        var rects: List<RectF> = presets[0].rects
-            set(v) { field = v; requestLayout() }
+        var rects: List<RectF> = builtInPresets[0].rects
+            set(v) {
+                field = v
+                // Kacheln, die im Layout nicht vorkommen (z. B. bei 2 Apps), ausblenden
+                for (i in 0 until childCount) getChildAt(i).visibility = if (i < v.size) View.VISIBLE else View.GONE
+                requestLayout()
+            }
 
         override fun onMeasure(wSpec: Int, hSpec: Int) {
             val w = MeasureSpec.getSize(wSpec)
             val h = MeasureSpec.getSize(hSpec)
             val m = dp(5)
-            for (i in 0 until childCount) {
+            for (i in 0 until minOf(childCount, rects.size)) {
                 val r = rects[i]
                 val cw = ((r.right - r.left) * w).toInt() - 2 * m
                 val ch = ((r.bottom - r.top) * h).toInt() - 2 * m
@@ -820,7 +850,7 @@ class MainActivity : Activity() {
             val w = r - l
             val h = b - t
             val m = dp(5)
-            for (i in 0 until childCount) {
+            for (i in 0 until minOf(childCount, rects.size)) {
                 val f = rects[i]
                 getChildAt(i).layout(
                     (f.left * w).toInt() + m, (f.top * h).toInt() + m,
