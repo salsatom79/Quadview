@@ -11,11 +11,12 @@
 - **Alle 4 starten** → alle gewählten Apps nacheinander öffnen
 
 ## Vollbild-Rotation (Standard)
-- **⚙ unten links** → Einstellungen: Modus, wie viele Apps rotieren (1–4), Wechsel alle X Sekunden/Minuten
-- **Rotation starten** → die Apps wechseln im Vollbild automatisch durch
+- **Seitenleiste links:** ▶ oben = starten, ⚙ unten = Einstellungen (Modus, welche Apps rotieren, Wechsel alle X Sekunden/Minuten)
+- **▶** → die Apps wechseln im Vollbild automatisch durch
 - Bildschirm berühren → automatischer Wechsel stoppt; dann auf der Leiste unten nach links/rechts wischen
 - Leiste antippen → Auto wieder an · Leiste lange drücken → beenden (oder über die Benachrichtigung)
-- Beim ersten Start fragt Quadview nach „Über anderen Apps anzeigen“ – das ist nötig
+- Beim ersten Start fragt Quadview nach „Über anderen Apps anzeigen“ (nötig) und „Zugriff auf Nutzungsdaten“ (damit die Leiste bei fremden Apps verschwindet)
+- Quadview im Taskmanager wegwischen beendet alles
 
 ## Fenster-Modus: freie Fenster einschalten
 Android lässt Apps nur dann an eine bestimmte Stelle legen, wenn freie Fenster an sind:

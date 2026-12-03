@@ -5,6 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.AppOpsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.SharedPreferences
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -45,6 +49,22 @@ class RotationService : Service() {
 
         @Volatile var running = false
             private set
+
+        /** Welche Fenster (0–3) rotieren. Ohne Einstellung: alle. */
+        fun rotateSlots(prefs: SharedPreferences): Set<Int> {
+            val raw = prefs.getString("rotate_slots", null) ?: return setOf(0, 1, 2, 3)
+            return raw.split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it in 0..3 }.toSet()
+        }
+
+        /** Darf Quadview sehen, welche App gerade vorne ist? */
+        fun hasUsageAccess(ctx: Context): Boolean {
+            val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= 29)
+                ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), ctx.packageName)
+            else @Suppress("DEPRECATION")
+                ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), ctx.packageName)
+            return mode == AppOpsManager.MODE_ALLOWED
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -56,6 +76,16 @@ class RotationService : Service() {
     private var current = 0
     private var auto = true
     private var intervalMs = 30_000L
+    private var lastOwnLaunch = 0L
+    private var barHidden = false
+
+    /** Prüft jede Sekunde, welche App vorne ist, und blendet die Leiste bei fremden Apps aus */
+    private val watcher = object : Runnable {
+        override fun run() {
+            checkForeground()
+            handler.postDelayed(this, 1000)
+        }
+    }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -79,9 +109,8 @@ class RotationService : Service() {
         startInForeground()
 
         // Einstellungen lesen
-        val count = prefs.getInt("rotate_count", 4).coerceIn(1, 4)
         intervalMs = prefs.getInt("interval_sec", 30).coerceAtLeast(3) * 1000L
-        apps = (0 until count).mapNotNull { i ->
+        apps = rotateSlots(prefs).sorted().mapNotNull { i ->
             prefs.getString("slot$i", null)?.let { ComponentName.unflattenFromString(it) }
         }
         if (apps.isEmpty()) {
@@ -99,10 +128,12 @@ class RotationService : Service() {
         running = true
         addBar()
         auto = true
-        updateBar()
+        setBarHidden(false)
         handler.removeCallbacks(tick)
         show(0)
         handler.postDelayed(tick, intervalMs)
+        handler.removeCallbacks(watcher)
+        if (hasUsageAccess(this)) handler.postDelayed(watcher, 1500)
         return START_NOT_STICKY
     }
 
@@ -117,6 +148,7 @@ class RotationService : Service() {
             // App wird nach vorne geholt; läuft sie schon, bleibt ihr Zustand erhalten
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
+        lastOwnLaunch = System.currentTimeMillis()
         try {
             startActivity(intent)
         } catch (e: Exception) {
@@ -136,6 +168,41 @@ class RotationService : Service() {
         auto = true
         handler.removeCallbacks(tick)
         handler.postDelayed(tick, intervalMs)
+        updateBar()
+    }
+
+    // ---------- Fremde App erkannt? ----------
+
+    private fun checkForeground() {
+        // kurz nach einem eigenen Wechsel nicht reagieren
+        if (System.currentTimeMillis() - lastOwnLaunch < 2500) return
+        val pkg = foregroundPackage() ?: return
+        val ours = apps.any { it.packageName == pkg }
+        if (!ours && !barHidden) {
+            pauseAuto()          // nicht in eine andere App hineinwechseln
+            setBarHidden(true)
+        } else if (ours && barHidden) {
+            setBarHidden(false)  // zurück in einer Rotations-App: Leiste wieder zeigen (Wischmodus)
+        }
+    }
+
+    private fun foregroundPackage(): String? {
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val now = System.currentTimeMillis()
+        val events = usm.queryEvents(now - 10_000, now)
+        val e = UsageEvents.Event()
+        var last: String? = null
+        while (events.hasNextEvent()) {
+            events.getNextEvent(e)
+            @Suppress("DEPRECATION")
+            if (e.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) last = e.packageName
+        }
+        return last
+    }
+
+    private fun setBarHidden(hidden: Boolean) {
+        barHidden = hidden
+        bar?.visibility = if (hidden) View.GONE else View.VISIBLE
         updateBar()
     }
 
@@ -174,7 +241,7 @@ class RotationService : Service() {
         view.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 // Berührung irgendwo in der App → automatischen Wechsel anhalten
-                MotionEvent.ACTION_OUTSIDE -> pauseAuto()
+                MotionEvent.ACTION_OUTSIDE -> if (!barHidden) pauseAuto()
                 MotionEvent.ACTION_DOWN -> { downX = e.rawX; downTime = System.currentTimeMillis() }
                 MotionEvent.ACTION_UP -> {
                     val dx = e.rawX - downX
@@ -248,6 +315,7 @@ class RotationService : Service() {
     private fun stopRotation(backToQuadview: Boolean) {
         running = false
         handler.removeCallbacks(tick)
+        handler.removeCallbacks(watcher)
         // erst Quadview öffnen, solange die Leiste noch sichtbar ist (sonst blockiert Android den Start)
         if (backToQuadview) {
             startActivity(Intent(this, MainActivity::class.java)
@@ -258,9 +326,18 @@ class RotationService : Service() {
         stopSelf()
     }
 
+    /** Quadview im Taskmanager weggewischt → alles beenden */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopRotation(backToQuadview = false)
+        super.onTaskRemoved(rootIntent)
+        // Prozess ganz beenden, damit nichts im Hintergrund weiterläuft
+        handler.postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 300)
+    }
+
     override fun onDestroy() {
         running = false
         handler.removeCallbacks(tick)
+        handler.removeCallbacks(watcher)
         removeBar()
         super.onDestroy()
     }

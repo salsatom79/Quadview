@@ -57,12 +57,14 @@ class MainActivity : Activity() {
     private var allApps: List<AppEntry>? = null
     private lateinit var tileArea: QuadLayout
     private lateinit var layoutButton: Button
-    private lateinit var mainButton: Button
+    private lateinit var mainButton: TextView
+    private lateinit var statusText: TextView
     private lateinit var freeformHint: View
 
     // Einstellungen
     private val isRotateMode get() = prefs.getString("mode", "rotate") == "rotate"
-    private val rotateCount get() = prefs.getInt("rotate_count", 4).coerceIn(1, 4)
+    /** Welche Fenster (0–3) mitrotieren; Standard: alle */
+    private val rotateSlots: Set<Int> get() = RotationService.rotateSlots(prefs)
     private val intervalSec get() = prefs.getInt("interval_sec", 30)
 
     /** Ein Layout = 4 Rechtecke als Anteile des Bildschirms (links, oben, rechts, unten von 0 bis 1). */
@@ -146,10 +148,11 @@ class MainActivity : Activity() {
         tileArea.rects = if (rotate) builtInPresets[0].rects else currentPreset.rects
         layoutButton.visibility = if (rotate) View.GONE else View.VISIBLE
         freeformHint.visibility = if (!rotate && !isFreeformEnabled()) View.VISIBLE else View.GONE
-        mainButton.text = when {
-            rotate && RotationService.running -> "Rotation läuft – neu starten"
-            rotate -> "Rotation starten ($rotateCount Apps · ${formatInterval(intervalSec)})"
-            else -> "Alle starten"
+        val active = rotateSlots.count { loadSlot(it) != null }
+        statusText.text = when {
+            rotate && RotationService.running -> "Rotation läuft · $active Apps · alle ${formatInterval(intervalSec)}"
+            rotate -> "Vollbild-Rotation · $active Apps · alle ${formatInterval(intervalSec)}  –  ▶ links zum Starten"
+            else -> "Fenster-Modus  –  ▶ links öffnet alle Apps"
         }
         refreshTiles()
     }
@@ -163,27 +166,58 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
     private fun buildUi(): View {
+        // Ganz außen: Seitenleiste links + Inhalt rechts
+        val outer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        // ---- Seitenleiste am linken Rand ----
+        val side = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(6), dp(16), dp(6), dp(16))
+            setBackgroundColor(0xFF182028.toInt())
+        }
+        fun sideButton(symbol: String, desc: String, action: () -> Unit) = TextView(this).apply {
+            text = symbol
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = rounded(0x33FFFFFF)
+            contentDescription = desc
+            setOnClickListener { action() }
+        }
+        mainButton = sideButton("▶", "Starten") { if (isRotateMode) startRotation() else launchAll() }
+        side.addView(mainButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        side.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f)) // Abstand
+        side.addView(sideButton("⚙", "Einstellungen") { showSettings() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        outer.addView(side, LinearLayout.LayoutParams(-2, -1))
+
+        // ---- Inhalt ----
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
-
         root.addView(TextView(this).apply {
             text = "Quadview"
             setTextColor(Color.WHITE)
             textSize = 24f
-            setPadding(dp(4), 0, 0, dp(8))
+            setPadding(dp(4), 0, 0, dp(2))
         })
+        statusText = TextView(this).apply {
+            setTextColor(0xAAFFFFFF.toInt())
+            textSize = 13f
+            setPadding(dp(4), 0, 0, dp(8))
+        }
+        root.addView(statusText)
 
         freeformHint = TextView(this).apply {
-                text = "⚠ Freie Fenster sind aus. Ohne sie öffnen sich Apps im Vollbild.\n" +
-                        "Tippe hier für die Anleitung."
-                setTextColor(0xFFFFE082.toInt())
-                textSize = 13f
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = rounded(0x33FFB74D)
-                setOnClickListener { showFreeformHelp() }
-            }
+            text = "⚠ Freie Fenster sind aus. Ohne sie öffnen sich Apps im Vollbild.\n" +
+                    "Tippe hier für die Anleitung."
+            setTextColor(0xFFFFE082.toInt())
+            textSize = 13f
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = rounded(0x33FFB74D)
+            setOnClickListener { showFreeformHelp() }
+        }
         root.addView(freeformHint, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
         // Kachelbereich – Anordnung folgt dem gewählten Layout
@@ -199,34 +233,15 @@ class MainActivity : Activity() {
         tileArea.rects = currentPreset.rects
         root.addView(tileArea, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        // Vorauswahl-Button für das Layout
+        // Vorauswahl-Button für das Layout (nur Fenster-Modus)
         layoutButton = Button(this).apply {
             text = "Layout: ${currentPreset.name}"
             setOnClickListener { pickLayout() }
         }
         root.addView(layoutButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-        // Untere Leiste: Einstellungen links unten, daneben Start
-        val bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        bottomBar.addView(TextView(this).apply {
-            text = "⚙"
-            textSize = 26f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = rounded(0x33FFFFFF)
-            contentDescription = "Einstellungen"
-            setOnClickListener { showSettings() }
-        }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { rightMargin = dp(8) })
-        mainButton = Button(this).apply {
-            setOnClickListener { if (isRotateMode) startRotation() else launchAll() }
-        }
-        bottomBar.addView(mainButton, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(bottomBar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-
-        return root
+        outer.addView(root, LinearLayout.LayoutParams(0, -1, 1f))
+        return outer
     }
 
     private fun rounded(color: Int, stroke: Int? = null) = GradientDrawable().apply {
@@ -274,7 +289,7 @@ class MainActivity : Activity() {
                 tile.addView(box, FrameLayout.LayoutParams(-1, -1))
             }
             // Im Rotationsmodus: Kacheln, die nicht mitrotieren, abdunkeln
-            tile.alpha = if (isRotateMode && i >= rotateCount) 0.3f else 1f
+            tile.alpha = if (isRotateMode && i !in rotateSlots) 0.3f else 1f
         }
     }
 
@@ -326,7 +341,12 @@ class MainActivity : Activity() {
             .setNegativeButton("Abbrechen", null)
             .create()
         list.setOnItemClickListener { _, _, pos, _ ->
-            prefs.edit().putString("slot$index", apps[pos].component.flattenToString()).apply()
+            val edit = prefs.edit().putString("slot$index", apps[pos].component.flattenToString())
+            // neu gewählte App rotiert automatisch mit
+            if (prefs.contains("rotate_slots")) {
+                edit.putString("rotate_slots", (rotateSlots + index).sorted().joinToString(","))
+            }
+            edit.apply()
             dialog.dismiss()
             refreshTiles()
             openSlot(index)
@@ -421,8 +441,8 @@ class MainActivity : Activity() {
     // ---------- Rotation ----------
 
     private fun startRotation() {
-        if ((0 until rotateCount).none { loadSlot(it) != null }) {
-            Toast.makeText(this, "Tippe zuerst auf ein + und wähle eine App", Toast.LENGTH_SHORT).show()
+        if (rotateSlots.none { loadSlot(it) != null }) {
+            Toast.makeText(this, "Wähle Apps aus und hake sie unter ⚙ zum Rotieren an", Toast.LENGTH_SHORT).show()
             return
         }
         if (!Settings.canDrawOverlays(this)) {
@@ -442,6 +462,20 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        if (!RotationService.hasUsageAccess(this) && !prefs.getBoolean("usage_asked", false)) {
+            prefs.edit().putBoolean("usage_asked", true).apply()
+            AlertDialog.Builder(this)
+                .setTitle("Wischleiste automatisch ausblenden?")
+                .setMessage("Damit die Wischleiste verschwindet, sobald du eine andere App öffnest, " +
+                        "braucht Quadview „Zugriff auf Nutzungsdaten“.\n\n" +
+                        "Quadview erlauben, zurückkommen und ▶ erneut tippen.")
+                .setPositiveButton("Erlauben") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                }
+                .setNegativeButton("Ohne starten") { _, _ -> startRotation() }
+                .show()
+            return
         }
         val intent = Intent(this, RotationService::class.java).setAction(RotationService.ACTION_START)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
@@ -470,15 +504,16 @@ class MainActivity : Activity() {
         modeGroup.check(if (isRotateMode) rbRotate.id else rbWindows.id)
         box.addView(modeGroup)
 
-        // Anzahl
-        box.addView(header("Wie viele Apps rotieren?"))
-        val countGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val countButtons = (1..4).map { n ->
-            RadioButton(this).apply { text = "$n"; id = View.generateViewId() }.also { countGroup.addView(it) }
+        // Welche Apps rotieren
+        box.addView(header("Welche Apps rotieren?"))
+        val checks = (0..3).map { i ->
+            val app = loadSlot(i)
+            android.widget.CheckBox(this).apply {
+                text = "Fenster ${i + 1}: " + (app?.label ?: "– leer –")
+                isEnabled = app != null
+                isChecked = app != null && i in rotateSlots
+            }.also { box.addView(it) }
         }
-        countGroup.check(countButtons[rotateCount - 1].id)
-        box.addView(countGroup)
-
         // Zeitraum
         box.addView(header("Wechsel alle"))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -514,10 +549,12 @@ class MainActivity : Activity() {
                 val seconds = (if (unitGroup.checkedRadioButtonId == rbMin.id) value * 60 else value).coerceAtLeast(3)
                 prefs.edit()
                     .putString("mode", if (modeGroup.checkedRadioButtonId == rbRotate.id) "rotate" else "windows")
-                    .putInt("rotate_count", countButtons.indexOfFirst { it.id == countGroup.checkedRadioButtonId } + 1)
+                    .putString("rotate_slots", checks.indices.filter { checks[it].isChecked }.joinToString(","))
                     .putInt("interval_sec", seconds)
                     .apply()
                 refreshMode()
+                // läuft die Rotation schon, gelten die neuen Einstellungen sofort
+                if (RotationService.running && isRotateMode) startRotation()
             }
             .setNegativeButton("Abbrechen", null)
             .show()
