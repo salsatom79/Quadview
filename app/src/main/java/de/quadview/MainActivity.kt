@@ -26,6 +26,11 @@ import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.net.Uri
+import android.Manifest
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -52,6 +57,13 @@ class MainActivity : Activity() {
     private var allApps: List<AppEntry>? = null
     private lateinit var tileArea: QuadLayout
     private lateinit var layoutButton: Button
+    private lateinit var mainButton: Button
+    private lateinit var freeformHint: View
+
+    // Einstellungen
+    private val isRotateMode get() = prefs.getString("mode", "rotate") == "rotate"
+    private val rotateCount get() = prefs.getInt("rotate_count", 4).coerceIn(1, 4)
+    private val intervalSec get() = prefs.getInt("interval_sec", 30)
 
     /** Ein Layout = 4 Rechtecke als Anteile des Bildschirms (links, oben, rechts, unten von 0 bis 1). */
     private class Preset(val name: String, val rects: List<RectF>, val custom: Boolean = false)
@@ -113,20 +125,38 @@ class MainActivity : Activity() {
     private fun applyPreset(index: Int) {
         val p = presets[index]
         prefs.edit().putInt("preset", index).apply()
-        tileArea.rects = p.rects
+        if (!isRotateMode) tileArea.rects = p.rects
         layoutButton.text = "Layout: ${p.name}"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(buildUi())
-        refreshTiles()
+        refreshMode()
     }
 
     override fun onResume() {
         super.onResume()
+        refreshMode()
+    }
+
+    /** Oberfläche an den gewählten Modus anpassen */
+    private fun refreshMode() {
+        val rotate = isRotateMode
+        tileArea.rects = if (rotate) builtInPresets[0].rects else currentPreset.rects
+        layoutButton.visibility = if (rotate) View.GONE else View.VISIBLE
+        freeformHint.visibility = if (!rotate && !isFreeformEnabled()) View.VISIBLE else View.GONE
+        mainButton.text = when {
+            rotate && RotationService.running -> "Rotation läuft – neu starten"
+            rotate -> "Rotation starten ($rotateCount Apps · ${formatInterval(intervalSec)})"
+            else -> "Alle starten"
+        }
         refreshTiles()
     }
+
+    private fun formatInterval(sec: Int) =
+        if (sec >= 60 && sec % 60 == 0) "${sec / 60} min" else "$sec s"
+
 
     // ---------- Oberfläche ----------
 
@@ -145,8 +175,7 @@ class MainActivity : Activity() {
             setPadding(dp(4), 0, 0, dp(8))
         })
 
-        if (!isFreeformEnabled()) {
-            root.addView(TextView(this).apply {
+        freeformHint = TextView(this).apply {
                 text = "⚠ Freie Fenster sind aus. Ohne sie öffnen sich Apps im Vollbild.\n" +
                         "Tippe hier für die Anleitung."
                 setTextColor(0xFFFFE082.toInt())
@@ -154,8 +183,8 @@ class MainActivity : Activity() {
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 background = rounded(0x33FFB74D)
                 setOnClickListener { showFreeformHelp() }
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        }
+            }
+        root.addView(freeformHint, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
         // Kachelbereich – Anordnung folgt dem gewählten Layout
         tileArea = QuadLayout(this)
@@ -177,10 +206,25 @@ class MainActivity : Activity() {
         }
         root.addView(layoutButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-        root.addView(Button(this).apply {
-            text = "Alle 4 starten"
-            setOnClickListener { launchAll() }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        // Untere Leiste: Einstellungen links unten, daneben Start
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        bottomBar.addView(TextView(this).apply {
+            text = "⚙"
+            textSize = 26f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = rounded(0x33FFFFFF)
+            contentDescription = "Einstellungen"
+            setOnClickListener { showSettings() }
+        }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { rightMargin = dp(8) })
+        mainButton = Button(this).apply {
+            setOnClickListener { if (isRotateMode) startRotation() else launchAll() }
+        }
+        bottomBar.addView(mainButton, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(bottomBar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         return root
     }
@@ -229,13 +273,15 @@ class MainActivity : Activity() {
                 })
                 tile.addView(box, FrameLayout.LayoutParams(-1, -1))
             }
+            // Im Rotationsmodus: Kacheln, die nicht mitrotieren, abdunkeln
+            tile.alpha = if (isRotateMode && i >= rotateCount) 0.3f else 1f
         }
     }
 
     // ---------- Bedienung ----------
 
     private fun onTileClick(index: Int) {
-        if (loadSlot(index) == null) pickApp(index) else launchSlot(index)
+        if (loadSlot(index) == null) pickApp(index) else openSlot(index)
     }
 
     private fun onTileLongClick(index: Int) {
@@ -283,7 +329,7 @@ class MainActivity : Activity() {
             prefs.edit().putString("slot$index", apps[pos].component.flattenToString()).apply()
             dialog.dismiss()
             refreshTiles()
-            launchSlot(index)
+            openSlot(index)
         }
         dialog.show()
     }
@@ -355,6 +401,126 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             Toast.makeText(this, "${app.label} konnte nicht gestartet werden", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /** Öffnet eine App passend zum Modus: Vollbild (Rotation) oder in ihrem Fensterbereich */
+    private fun openSlot(index: Int) {
+        if (!isRotateMode) { launchSlot(index); return }
+        val app = loadSlot(index) ?: return
+        try {
+            startActivity(Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                component = app.component
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            })
+        } catch (e: Exception) {
+            Toast.makeText(this, "${app.label} konnte nicht gestartet werden", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // ---------- Rotation ----------
+
+    private fun startRotation() {
+        if ((0 until rotateCount).none { loadSlot(it) != null }) {
+            Toast.makeText(this, "Tippe zuerst auf ein + und wähle eine App", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Eine Erlaubnis fehlt")
+                .setMessage("Damit Quadview die Apps wechseln und die Wischleiste zeigen kann, " +
+                        "braucht es „Über anderen Apps anzeigen“.\n\n" +
+                        "Im nächsten Bildschirm Quadview erlauben und dann zurückkommen.")
+                .setPositiveButton("Erlauben") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Abbrechen", null)
+                .show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        val intent = Intent(this, RotationService::class.java).setAction(RotationService.ACTION_START)
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+    }
+
+    // ---------- Einstellungen (Popup) ----------
+
+    private fun showSettings() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        fun header(t: String) = TextView(this).apply {
+            text = t
+            textSize = 15f
+            isFakeBoldText = true
+            setPadding(0, dp(14), 0, dp(4))
+        }
+
+        // Modus
+        box.addView(header("Modus"))
+        val modeGroup = RadioGroup(this)
+        val rbRotate = RadioButton(this).apply { text = "Vollbild – Apps wechseln durch"; id = View.generateViewId() }
+        val rbWindows = RadioButton(this).apply { text = "Fenster – alle gleichzeitig (Layout)"; id = View.generateViewId() }
+        modeGroup.addView(rbRotate); modeGroup.addView(rbWindows)
+        modeGroup.check(if (isRotateMode) rbRotate.id else rbWindows.id)
+        box.addView(modeGroup)
+
+        // Anzahl
+        box.addView(header("Wie viele Apps rotieren?"))
+        val countGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val countButtons = (1..4).map { n ->
+            RadioButton(this).apply { text = "$n"; id = View.generateViewId() }.also { countGroup.addView(it) }
+        }
+        countGroup.check(countButtons[rotateCount - 1].id)
+        box.addView(countGroup)
+
+        // Zeitraum
+        box.addView(header("Wechsel alle"))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val useMinutes = intervalSec >= 60 && intervalSec % 60 == 0
+        val input = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText((if (useMinutes) intervalSec / 60 else intervalSec).toString())
+            gravity = Gravity.CENTER
+        }
+        row.addView(input, LinearLayout.LayoutParams(dp(80), -2))
+        val unitGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val rbSec = RadioButton(this).apply { text = "Sekunden"; id = View.generateViewId() }
+        val rbMin = RadioButton(this).apply { text = "Minuten"; id = View.generateViewId() }
+        unitGroup.addView(rbSec); unitGroup.addView(rbMin)
+        unitGroup.check(if (useMinutes) rbMin.id else rbSec.id)
+        row.addView(unitGroup)
+        box.addView(row)
+
+        box.addView(TextView(this).apply {
+            text = "Während der Rotation: Bildschirm berühren hält den automatischen Wechsel an. " +
+                    "Dann auf der Leiste unten nach links/rechts wischen. " +
+                    "Leiste antippen = Auto wieder an, lange drücken = beenden."
+            textSize = 12f
+            alpha = 0.7f
+            setPadding(0, dp(14), 0, 0)
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle("Einstellungen")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Speichern") { _, _ ->
+                val value = input.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: 30
+                val seconds = (if (unitGroup.checkedRadioButtonId == rbMin.id) value * 60 else value).coerceAtLeast(3)
+                prefs.edit()
+                    .putString("mode", if (modeGroup.checkedRadioButtonId == rbRotate.id) "rotate" else "windows")
+                    .putInt("rotate_count", countButtons.indexOfFirst { it.id == countGroup.checkedRadioButtonId } + 1)
+                    .putInt("interval_sec", seconds)
+                    .apply()
+                refreshMode()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
     }
 
     private fun launchAll() {

@@ -10,7 +10,14 @@
 - **Layout → Eigenes Layout erstellen…** → Fenster 1–4 wählen, Bereich mit dem Finger aufziehen, unter eigenem Namen speichern (in der Liste gedrückt halten zum Löschen)
 - **Alle 4 starten** → alle gewählten Apps nacheinander öffnen
 
-## Wichtig: freie Fenster einschalten
+## Vollbild-Rotation (Standard)
+- **⚙ unten links** → Einstellungen: Modus, wie viele Apps rotieren (1–4), Wechsel alle X Sekunden/Minuten
+- **Rotation starten** → die Apps wechseln im Vollbild automatisch durch
+- Bildschirm berühren → automatischer Wechsel stoppt; dann auf der Leiste unten nach links/rechts wischen
+- Leiste antippen → Auto wieder an · Leiste lange drücken → beenden (oder über die Benachrichtigung)
+- Beim ersten Start fragt Quadview nach „Über anderen Apps anzeigen“ – das ist nötig
+
+## Fenster-Modus: freie Fenster einschalten
 Android lässt Apps nur dann an eine bestimmte Stelle legen, wenn freie Fenster an sind:
 1. Einstellungen → Über das Telefon → 7× auf „Build-Nummer“ tippen
 2. Entwickleroptionen → „Freiform-Fenster aktivieren“ und „Größenanpassung aller Aktivitäten erzwingen“ einschalten (bei manchen Handys „Desktop-Modus“)
